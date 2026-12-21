@@ -27,7 +27,7 @@ s3 = boto3.client("s3", region_name=AWS_REGION)
 
 
 def _s3_key(start: date, end: date) -> str:
-    return f"raw/faers_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.parquet"
+    return f"bronze/faers_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.parquet"
 
 
 def _save_to_s3(df: pd.DataFrame, start: date, end: date) -> str:

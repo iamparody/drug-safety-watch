@@ -29,12 +29,20 @@ OpenFDA API
     ↓
 Python ingestion client (daily windows, watermark-based)
     ↓
-AWS S3 — raw Parquet files (one per day)
+S3 bronze/ — raw Parquet, one file per day, never modified
     ↓
-dbt + DuckDB — staging → intermediate → marts
+S3 silver/ — cleaned, flattened, deduplicated Parquet
     ↓
-Safety Officer dashboard
+dbt + DuckDB — gold marts, analyst-facing
+    ↓
+Safety Officer
 ```
+
+| Layer | Location | Description |
+|-------|----------|-------------|
+| Bronze | `s3://drug-safety-watch-raw/bronze/` | Raw from API, never touched |
+| Silver | `s3://drug-safety-watch-raw/silver/` | Cleaned, decoded, flattened |
+| Gold | DuckDB marts | Business metrics, analyst-ready |
 
 ## Data Source
 
