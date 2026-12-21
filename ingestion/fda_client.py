@@ -1,61 +1,86 @@
 import os
+import io
 import time
+import boto3
 import requests
+from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pathlib import Path
+from datetime import date, timedelta
 from dotenv import load_dotenv
+from ingestion.watermark import get_watermark, set_watermark
 
 load_dotenv()
 
 BASE_URL = "https://api.fda.gov/drug/event.json"
 API_KEY = os.getenv("FDA_API_KEY", "")
-RAW_DIR = Path(__file__).parent.parent / "data" / "raw"
+S3_BUCKET = os.getenv("S3_BUCKET", "")
+AWS_REGION = os.getenv("AWS_REGION", "eu-north-1")
 
-QUARTER_DATES = {
-    "Q1": ("0101", "0331"),
-    "Q2": ("0401", "0630"),
-    "Q3": ("0701", "0930"),
-    "Q4": ("1001", "1231"),
-}
+PIPELINE_NAME = "faers"
+LOOKBACK_DAYS = 14      # catch late-arriving reports
+WINDOW_DAYS = 1         # 1 day per window (~3,400 records, skip never exceeds 3,000)
+FDA_PAGE_LIMIT = 26000  # OpenFDA hard pagination cap
 
-
-def _date_range(year: int, quarter: str) -> str:
-    start, end = QUARTER_DATES[quarter]
-    return f"receivedate:[{year}{start} TO {year}{end}]"
+s3 = boto3.client("s3", region_name=AWS_REGION)
 
 
-def fetch_quarter(year: int, quarter: str, limit: int = 1000, max_records: int = None) -> pd.DataFrame:
-    """Fetch adverse event reports for a given quarter. max_records caps total rows (for testing)."""
+def _s3_key(start: date, end: date) -> str:
+    return f"raw/faers_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.parquet"
+
+
+def _save_to_s3(df: pd.DataFrame, start: date, end: date) -> str:
+    """Write DataFrame as Parquet directly to S3. Returns the S3 key."""
+    key = _s3_key(start, end)
+    buffer = io.BytesIO()
+    pq.write_table(pa.Table.from_pandas(df), buffer)
+    buffer.seek(0)
+    s3.put_object(Bucket=S3_BUCKET, Key=key, Body=buffer.getvalue())
+    return key
+
+
+def _search_param(start: date, end: date) -> str:
+    return f"receivedate:[{start.strftime('%Y%m%d')} TO {end.strftime('%Y%m%d')}]"
+
+
+def fetch_window(start: date, end: date, limit: int = 1000, max_records: int = None) -> pd.DataFrame:
+    """Fetch all adverse event reports between start and end date."""
     records = []
     total = None
     skip = 0
 
-    print(f"Fetching FAERS {year}{quarter}...")
+    print(f"  Fetching {start} → {end}...")
 
     while True:
         params = {
             "api_key": API_KEY,
-            "search": _date_range(year, quarter),
+            "search": _search_param(start, end),
             "limit": limit,
             "skip": skip,
         }
-        response = requests.get(BASE_URL, params=params, timeout=30)
-        response.raise_for_status()
-        body = response.json()
 
-        if "error" in body:
-            if body["error"].get("code") == "NOT_FOUND":
+        for attempt in range(3):
+            print(f"    [page skip={skip}] attempt {attempt + 1}/3 — fetching...", flush=True)
+            try:
+                response = requests.get(BASE_URL, params=params, timeout=60)
+                if response.status_code == 404:
+                    break
+                response.raise_for_status()
+                body = response.json()
+                print(f"    [page skip={skip}] OK", flush=True)
                 break
-            raise RuntimeError(body["error"])
+            except Exception as e:
+                print(f"    [page skip={skip}] FAILED: {e}", flush=True)
+                time.sleep(5 * (attempt + 1))
+        else:
+            raise RuntimeError(f"All 3 attempts failed for skip={skip}")
 
         if total is None:
             total = body["meta"]["results"]["total"]
-            print(f"  Total records: {total:,}")
 
         records.extend(body["results"])
-        print(f"  Fetched {len(records):,} / {total:,}")
+        print(f"    Page {skip // limit + 1}: {len(records):,} / {total:,}")
 
         if len(records) >= total:
             break
@@ -63,26 +88,50 @@ def fetch_quarter(year: int, quarter: str, limit: int = 1000, max_records: int =
             break
 
         skip += limit
-        time.sleep(0.5)
 
+        if skip >= FDA_PAGE_LIMIT:
+            print(f"    OpenFDA page limit reached at {len(records):,} records.")
+            break
+
+        time.sleep(0.1)
+
+    print(f"    Got {len(records):,} records.")
     return pd.json_normalize(records)
 
 
-def save_quarter(year: int, quarter: str) -> Path:
-    """Fetch a quarter and save to data/raw/faers_YYYYqQ.parquet. Idempotent."""
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    out = RAW_DIR / f"faers_{year}{quarter}.parquet"
+def run_incremental(
+    start_date: date = None,
+    end_date: date = date(2024, 1, 31),
+) -> None:
+    """Fetch FAERS incrementally using 6-day windows, save each to S3, update watermark per window."""
+    watermark = get_watermark(PIPELINE_NAME)
 
-    df = fetch_quarter(year, quarter)
+    if start_date is None:
+        if watermark:
+            start_date = watermark - timedelta(days=LOOKBACK_DAYS)
+            print(f"Resuming from watermark: {watermark} (lookback to {start_date})")
+        else:
+            start_date = date(2024, 1, 1)
+            print(f"No watermark found. Starting fresh from {start_date}.")
 
-    if df.empty:
-        print(f"No data returned for {year} {quarter}.")
-        return out
+    total_fetched = 0
+    current = start_date
 
-    pq.write_table(pa.Table.from_pandas(df), out)
-    print(f"Saved {len(df):,} records → {out}")
-    return out
+    while current <= end_date:
+        window_end = min(current + timedelta(days=WINDOW_DAYS - 1), end_date)
+        df = fetch_window(current, window_end)
+
+        if not df.empty:
+            key = _save_to_s3(df, current, window_end)
+            total_fetched += len(df)
+            print(f"    Saved → s3://{S3_BUCKET}/{key}")
+            # watermark updated per window so a failure mid-run resumes from last success
+            set_watermark(PIPELINE_NAME, window_end, total_fetched)
+
+        current = window_end + timedelta(days=1)
+
+    print(f"\nDone. {total_fetched:,} records saved. Watermark: {end_date}.")
 
 
 if __name__ == "__main__":
-    save_quarter(2024, "Q1")
+    run_incremental()

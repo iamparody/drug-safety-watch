@@ -16,11 +16,25 @@ This pipeline makes it usable.
 
 | Stage | Tool | Job |
 |-------|------|-----|
-| Ingest | Python + OpenFDA API | Pull quarterly FAERS reports, store as Parquet |
+| Ingest | Python + OpenFDA API | Pull daily FAERS windows, store as Parquet on S3 |
 | Transform | Python + RxNorm API | Clean, flatten, normalize drug names |
-| Model | dbt | Staging → marts analysts can trust |
-| Orchestrate | Apache Airflow | Quarterly runs, retries, SLA alerts |
+| Model | dbt + DuckDB | Staging → marts analysts can trust |
+| Orchestrate | Apache Airflow | Incremental runs, retries, SLA alerts |
 | Quality | dbt tests + custom checks | Every record in the mart earned its place |
+
+## Architecture
+
+```
+OpenFDA API
+    ↓
+Python ingestion client (daily windows, watermark-based)
+    ↓
+AWS S3 — raw Parquet files (one per day)
+    ↓
+dbt + DuckDB — staging → intermediate → marts
+    ↓
+Safety Officer dashboard
+```
 
 ## Data Source
 
