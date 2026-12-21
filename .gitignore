@@ -1,0 +1,28 @@
+# Environment
+.env
+*.env
+
+# Data — never commit raw or processed data
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+.pytest_cache/
+
+# dbt
+models/target/
+models/dbt_packages/
+models/logs/
+
+# Airflow
+airflow_home/
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
