@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "drug-safety-watch"
+version = "0.1.0"
+description = "Pharmacovigilance pipeline — FDA adverse events to analyst-ready data product"
+requires-python = ">=3.11"
+
+dependencies = [
+    "requests>=2.32",        # OpenFDA + RxNorm API calls
+    "pyarrow>=16.0",         # Parquet read/write
+    "pandas>=2.2",           # data manipulation
+    "python-dotenv>=1.0",    # env var management
+    "dbt-core>=1.8",         # transformation layer
+    "dbt-duckdb>=1.8",       # local warehouse (no server needed)
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ingestion*", "transform*"]
