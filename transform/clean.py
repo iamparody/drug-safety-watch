@@ -1,6 +1,7 @@
 import os
 import io
 import boto3
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -64,10 +65,10 @@ def _rejection_reason(row: pd.Series) -> str | None:
     if pd.isna(row.get("serious")):
         return "missing_serious"
     drugs = row.get("patient.drug")
-    if drugs is None or pd.isna(drugs) if not isinstance(drugs, (list, tuple)) else len(drugs) == 0:
+    if not isinstance(drugs, (list, tuple, np.ndarray)) or len(drugs) == 0:
         return "no_drug"
     reactions = row.get("patient.reaction")
-    if reactions is None or pd.isna(reactions) if not isinstance(reactions, (list, tuple)) else len(reactions) == 0:
+    if not isinstance(reactions, (list, tuple, np.ndarray)) or len(reactions) == 0:
         return "no_reaction"
     if parse_fda_date(row.get("receivedate")) is None:
         return "unparseable_receivedate"
@@ -115,7 +116,7 @@ def _build_reactions(valid: pd.DataFrame) -> pd.DataFrame:
                 "safetyreportid": row["safetyreportid"],
                 "reaction_term": rxn.get("reactionmeddrapt"),
                 "outcome": REACTION_OUTCOME_MAP.get(
-                    rxn.get("reactionoutcome"), rxn.get("reactionoutcome")
+                    rxn.get("reactionoutcome"), "unknown"
                 ),
             })
     return pd.DataFrame(rows)

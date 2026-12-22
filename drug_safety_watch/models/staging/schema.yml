@@ -1,0 +1,47 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: One row per adverse event report. Direct mirror of silver/events/.
+    columns:
+      - name: safetyreportid
+        description: FDA report identifier. Primary key.
+        data_tests:
+          - not_null
+          - unique
+      - name: receive_date
+        data_tests:
+          - not_null
+      - name: is_serious
+        data_tests:
+          - not_null
+
+  - name: stg_drugs
+    description: One row per report + drug. Multiple rows per safetyreportid.
+    columns:
+      - name: safetyreportid
+        description: Foreign key to stg_events.
+        data_tests:
+          - not_null
+      - name: drug_characterization
+        data_tests:
+          - accepted_values:
+              values: ['suspect', 'concomitant', 'interacting']
+              quote: true
+
+  - name: stg_reactions
+    description: One row per report + reaction. Multiple rows per safetyreportid.
+    columns:
+      - name: safetyreportid
+        description: Foreign key to stg_events.
+        data_tests:
+          - not_null
+      - name: reaction_term
+        data_tests:
+          - not_null
+      - name: outcome
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['recovered', 'recovering', 'not_recovered', 'recovered_with_sequelae', 'fatal', 'unknown']
+              quote: true

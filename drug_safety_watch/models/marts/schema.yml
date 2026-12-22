@@ -1,0 +1,42 @@
+version: 2
+
+models:
+  - name: fct_adverse_events
+    description: >
+      Analyst-facing fact table. One row per report + drug + reaction combination.
+      A report with 3 drugs and 4 reactions produces 12 rows.
+      IMPORTANT: Always use COUNT(DISTINCT safetyreportid) to count events.
+      COUNT(*) or SUM(is_serious::int) will inflate by the number of drug-reaction
+      combinations per report (~10x on average).
+      Filter on is_identified_drug = true to restrict to FDA-matched drug names only.
+    columns:
+      - name: safetyreportid
+        description: FDA report identifier. Not unique — multiple rows per report.
+        data_tests:
+          - not_null
+      - name: receive_date
+        data_tests:
+          - not_null
+      - name: report_quarter
+        description: Quarter the report was received. Use for quarter-over-quarter comparisons.
+        data_tests:
+          - not_null
+      - name: is_serious
+        data_tests:
+          - not_null
+      - name: drug_name
+        description: FDA-normalized generic drug name. NULL when no openfda match and no medicinalproduct.
+      - name: is_identified_drug
+        description: True when drug_name is known. False for unmatched drug reports retained for completeness.
+        data_tests:
+          - not_null
+      - name: reaction_term
+        description: MedDRA preferred term. Standardized reaction vocabulary.
+        data_tests:
+          - not_null
+      - name: reaction_outcome
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['recovered', 'recovering', 'not_recovered', 'recovered_with_sequelae', 'fatal', 'unknown']
+              quote: true

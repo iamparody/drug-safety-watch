@@ -78,6 +78,12 @@ def test_nan_drugs_rejected():
     import numpy as np
     assert _rejection_reason(_row(**{"patient.drug": np.nan})) == "no_drug"
 
+def test_ndarray_drugs_not_rejected():
+    import numpy as np
+    # pyarrow reads list<struct> Parquet columns back as numpy arrays, not Python lists
+    drugs = np.array([{"medicinalproduct": "ASPIRIN"}], dtype=object)
+    assert _rejection_reason(_row(**{"patient.drug": drugs})) is None
+
 def test_empty_reactions_rejected():
     assert _rejection_reason(_row(**{"patient.reaction": []})) == "no_reaction"
 
