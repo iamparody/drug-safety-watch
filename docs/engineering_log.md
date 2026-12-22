@@ -4,6 +4,100 @@ A running record of decisions, bugs, lessons, and best practices encountered whi
 
 ---
 
+## Entry 003 — Silver Layer: Transform, Flatten & Data Quality
+**Date:** 2026-12-22
+**Phase:** Day 25–27 (Data Transformation, Quality Gates, Schema Design)
+
+### What We Built
+- `transform/clean.py` — reads daily bronze Parquet from S3, cleans and flattens it, writes three silver tables back to S3
+- `tests/unit/test_clean.py` — 21 unit tests covering every decode and rejection function
+- End-to-end lineage assertion: `len(silver) + len(rejected) == len(bronze)` enforced per file
+
+### Silver Schema Design
+
+**Why three tables, not one?**
+Each adverse event report has one patient but multiple drugs and multiple reactions. Storing everything in one row means arrays — analysts can't query arrays directly. Flattening into three tables gives:
+
+| Table | Grain | Rows (8 days) |
+|-------|-------|---------------|
+| `silver/events/` | One row per report | 25,438 |
+| `silver/drugs/` | One row per report + drug | 89,179 |
+| `silver/reactions/` | One row per report + reaction | 73,668 |
+
+`safetyreportid` is the join key across all three. dbt will join them in the intermediate layer.
+
+**Average fan-out:** ~3.5 drugs per report, ~2.9 reactions per report. A single event generates roughly 6–7 rows across silver when you count drugs and reactions together.
+
+### Coded Fields Decoded
+
+All coded values are decoded before they leave the transform layer. No magic numbers reach analysts.
+
+| Field | Raw | Decoded |
+|-------|-----|---------|
+| `patient.patientsex` | 0/1/2 | unknown/male/female |
+| `serious` | "1"/"2" | True/False (note: "2" = not serious) |
+| `patient.patientonsetageunit` | 800–805 | decade/years/months/weeks/days/hours |
+| `reactionoutcome` | 1–6 | recovered/recovering/not_recovered/recovered_with_sequelae/fatal/unknown |
+| `drugcharacterization` | 1/2/3 | suspect/concomitant/interacting |
+
+**The `serious` field is counterintuitive.** `"1"` means serious, `"2"` means not serious. This trips people up. The decoded boolean `is_serious` removes the ambiguity.
+
+### Drug Name Normalization
+
+28% of drug records have no `openfda` block — the FDA couldn't match the reported product to its database. The fallback chain:
+
+1. `openfda.generic_name[0]` — FDA-normalized, preferred
+2. `medicinalproduct` — reporter-submitted brand name, uppercased
+3. `None` — record kept, name is unknown
+
+No records are rejected for a missing drug name. The drug row is retained with `generic_name = None`.
+
+### Data Quality: Quarantine Over Rejection
+
+**Principle:** retain as much data as possible. Only reject what genuinely cannot be processed. Everything else gets cleaned with a fallback.
+
+Hard reject criteria (the only four):
+- `safetyreportid` is null — cannot join to anything
+- `patient.drug` is null or empty — no drug identified
+- `patient.reaction` is null or empty — no reaction identified
+- `receivedate` is not parseable — cannot place in time
+
+Rejected rows go to `silver/rejected/faers_YYYYMMDD.parquet` with a `rejection_reason` column. Source data is never destroyed.
+
+**Result on 8 days of Jan 2024:** 0 rejected records. The FDA's own API validation is strict enough that the data it returns already passes our gates.
+
+### Lineage Assertion
+
+After every file: `len(valid) + len(rejected) == len(bronze_rows)`. If this fails, the pipeline raises immediately. Airflow will catch it, skip the watermark update, and alert. The assertion is not optional — it's how we guarantee the pipeline never silently drops data.
+
+### What We Learned About the Data
+
+**Age unit distribution:** 801 (years) covers 62% of records. The other 38% are split between unknown (36%), decade (1%), months/days/hours (<1%). Age is frequently missing for older reports — this is expected in pharmacovigilance.
+
+**Weekend effect is real.** Jan 6 (Saturday): 668 reports. Jan 7 (Sunday): 464 reports. Jan 8 (Monday): 3,970 reports. Adverse events don't stop on weekends — reporting does. Analysts should know this before drawing trend conclusions.
+
+**`reactionmeddrapt` is already clean.** MedDRA preferred terms are standardized medical vocabulary. No decode needed — "Skin cancer", "Epilepsy", "Gait disturbance" are the terms as written in the standard.
+
+### Testing Lessons
+
+**`is` vs `==` for numpy booleans.**
+`df["is_serious"] is True` fails — pandas `.map()` returns `np.True_`, not Python's `True`. `is` checks object identity; `np.True_ is not True`. Always use `==` for boolean value assertions on DataFrame columns.
+
+**Unit tests use no S3, no API.**
+All 21 unit tests run in ~1.7 seconds with no external dependencies. They test pure functions with synthetic DataFrames. Integration tests (hitting real API) stay separate and are marked as such.
+
+### Numbers
+- Bronze input: **25,438 reports** across 8 days
+- Silver events: **25,438 rows** (100% retained)
+- Silver drugs: **89,179 rows** (~3.5 drugs/report)
+- Silver reactions: **73,668 rows** (~2.9 reactions/report)
+- Rejected: **0**
+- Unit tests: **21 passing**
+- Integration tests: **3 passing**
+- Total test suite: **24/24**
+
+---
+
 ## Entry 001 — Ingestion Layer: OpenFDA API Client
 **Date:** 2026-12-21  
 **Phase:** Day 8–9 (REST APIs & Error Handling)
