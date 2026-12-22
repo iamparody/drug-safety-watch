@@ -98,6 +98,86 @@ All 21 unit tests run in ~1.7 seconds with no external dependencies. They test p
 
 ---
 
+## Entry 005 — Orchestration Layer: Airflow DAGs
+**Date:** 2026-12-22
+**Phase:** Day 31–33 (Workflow Orchestration, Scheduling, Task Management)
+
+### What We Built
+- `dags/faers_ingestion.py` — ingestion DAG: one task, SLA alert, triggers transform+dbt on success
+- `dags/faers_transform_dbt.py` — pipeline DAG: transform task → dbt_build task in sequence
+- Configured `AIRFLOW__CORE__DAGS_FOLDER` to point Airflow at the committed `dags/` folder
+- Both DAGs registered and visible in the Airflow UI at `localhost:8080`
+
+### Why Two DAGs, Not Three
+
+The pipeline has three stages (ingest → transform → dbt), but we wrote two DAGs. The reason: transform and dbt always run together and in sequence — there's never a reason to run one without the other. Splitting them into separate DAGs would add a `TriggerDagRunOperator` with no operational benefit.
+
+Ingestion is separate because it's time-driven (runs on a schedule), while transform+dbt are event-driven (run when new data arrives). That boundary is where the DAG split belongs.
+
+### Airflow Concepts Applied
+
+**DAG anatomy.** A DAG is a Python file with four things: the DAG container (name, schedule, start_date, catchup), tasks (units of work), dependencies (`>>`), and default_args (retries, retry_delay).
+
+**TaskFlow API.** We used `@task` decorators instead of `PythonOperator`. The difference: TaskFlow is cleaner Python — the function IS the task, no wrapping needed. Return values become XCom automatically.
+
+```python
+@task
+def ingest() -> None:
+    run_incremental()
+
+@task
+def transform() -> None:
+    run_transform(...)
+```
+
+**TriggerDagRunOperator.** Fires another DAG from within a task. Used at the end of `faers_ingestion` to kick off `faers_transform_dbt`. `wait_for_completion=False` means ingestion marks itself done immediately without waiting for the downstream DAG.
+
+**SLA.** Set on the `ingest` task with `sla=timedelta(hours=2)`. Not a kill switch — it's a notification. If ingestion hasn't finished within 2 hours of its scheduled start, Airflow calls the SLA miss callback. The task keeps running.
+
+**`schedule=None`.** Both DAGs use `schedule=None` for now — manual trigger only. For production: `"0 6 1 1,4,7,10 *"` runs quarterly on the 1st of Jan, Apr, Jul, Oct at 6am.
+
+**`catchup=False`.** Without this, Airflow would try to backfill every missed run since `start_date=datetime(2024, 1, 1)`. That's hundreds of runs. `catchup=False` means only the next scheduled run matters.
+
+### How Transform Knows What to Process
+
+The transform DAG doesn't receive a date range from the ingestion DAG. Instead it reads the ingestion watermark from DuckDB — the same DuckDB file that ingestion writes to after each successful window. This keeps the DAGs decoupled: each one reads state from the source of truth rather than passing data between them.
+
+```python
+watermark = get_watermark(PIPELINE_NAME)
+end_date = watermark
+start_date = watermark - timedelta(days=LOOKBACK_DAYS)
+run_transform(start_date=start_date, end_date=end_date)
+```
+
+### Airflow 3.x Differences from 2.x
+
+- `airflow users create` is gone — user management moved to the auth manager
+- `airflow standalone` auto-generates an admin password, written to `airflow_home/simple_auth_manager_passwords.json.generated`
+- DAG folder is configured via `AIRFLOW__CORE__DAGS_FOLDER` env var — no need to edit `airflow.cfg` directly
+- The webserver, scheduler, and triggerer all start with one command: `airflow standalone`
+
+### Setup
+```bash
+# Point Airflow at the committed dags/ folder
+export AIRFLOW_HOME=~/airflow-lab/airflow_home
+export AIRFLOW__CORE__DAGS_FOLDER=~/airflow-lab/dags
+
+# Initialize DB and start everything
+airflow standalone
+
+# In a second terminal — register DAGs immediately without waiting for scheduler
+airflow dags reserialize
+```
+
+### Numbers
+- DAGs written: **2**
+- Tasks total: **3** (ingest, transform, dbt_build)
+- Retries per task: **3** (retry_delay: 5 min)
+- SLA: **2 hours** on ingestion task
+- Airflow version: **3.3.2**
+
+---
+
 ## Entry 004 — Gold Layer: dbt, DuckDB, and the Modeling Layer
 **Date:** 2026-12-22
 **Phase:** Day 28–30 (Data Modeling, dbt, Analytics Engineering)
