@@ -98,6 +98,88 @@ All 21 unit tests run in ~1.7 seconds with no external dependencies. They test p
 
 ---
 
+## Entry 004 — Gold Layer: dbt, DuckDB, and the Modeling Layer
+**Date:** 2026-12-22
+**Phase:** Day 28–30 (Data Modeling, dbt, Analytics Engineering)
+
+### What We Built
+- `drug_safety_watch/` — a dbt project with 5 models across three layers
+- `staging/`: three views, one per silver table — `stg_events`, `stg_drugs`, `stg_reactions`
+- `intermediate/`: one view — `int_adverse_events`, joins all three staging models
+- `marts/`: one table — `fct_adverse_events`, the analyst-facing fact table
+- 18 dbt data tests: `not_null`, `unique`, `accepted_values` across all layers
+- All 23 tests pass: PASS=23 WARN=0 ERROR=0
+
+### dbt Concepts Covered
+
+**`dbt init` — scaffolding a project.**
+Generates the folder structure, `dbt_project.yml`, and default configs. One gotcha: `dbt init models` fails because `model` is a reserved word. The project name must not be a dbt keyword. We used `dbt init drug_safety_watch`.
+
+**`profiles.yml` — credentials, not project config.**
+This file lives at `~/.dbt/profiles.yml` on the machine, never in the repo. It holds the connection target: database path, threads, extensions, and S3 credentials loaded from environment variables. The separation is intentional — project config is committed; credentials are not.
+
+**`dbt_project.yml` — project config.**
+Defines the project name, profile to use, model paths, and default materializations per layer. We also use the `vars:` block to store the S3 bucket name so it's a single source of truth rather than hardcoded in every model file.
+
+**Three-layer model architecture.**
+```
+staging/      → 1:1 with silver Parquet, rename fields, light casting only
+intermediate/ → join staging models, apply business logic
+marts/        → analyst-facing, no raw field names, fully decoded
+```
+Each layer has a single job. Staging never joins. Intermediate never exposes raw fields. Marts never contain raw logic.
+
+**`{{ ref('model_name') }}` — model dependencies.**
+When one model references another via `{{ ref() }}`, dbt builds a dependency graph and executes models in the correct order. It also replaces the reference with the right table name per environment. Never hardcode table names.
+
+**`{{ var('key') }}` — project variables.**
+Used to inject environment-specific values without hardcoding. We pass the S3 bucket name via `vars: s3_bucket: "drug-safety-watch-raw"` in `dbt_project.yml` and reference it in every staging model as `{{ var("s3_bucket") }}`.
+
+**Materializations: view vs table.**
+- `view` — dbt creates a SQL view, no data stored. Fast to build, slow to query. Right for staging and intermediate.
+- `table` — dbt creates a physical table, data stored on disk. Right for marts analysts query repeatedly.
+
+**`schema.yml` — data tests.**
+Each model's columns can have tests declared inline:
+- `not_null` — fails if any value is NULL
+- `unique` — fails if any value repeats
+- `accepted_values` — fails if any value is outside the allowed set
+Important: `accepted_values` silently ignores NULLs. If a column can be NULL, always pair it with `not_null`.
+
+**`dbt build` — models + tests in one command.**
+Builds all models in dependency order, then runs all tests. A test failure does not block downstream models from building, but it shows as a failure in the final summary.
+
+### The Cross-Product Join
+
+`int_adverse_events` joins events × drugs × reactions. A report with 3 drugs and 4 reactions produces 12 rows — this is intentional, not a bug. The correct grain for drug-reaction association analysis requires all combinations.
+
+**The implication for analysts:** never use `COUNT(*)` on `fct_adverse_events`. Always use `COUNT(DISTINCT safetyreportid)` to count events, `COUNT(DISTINCT generic_name)` to count drugs. We documented this in the mart's `schema.yml` description.
+
+### DuckDB httpfs for S3
+
+The `profiles.yml` for DuckDB loads the `httpfs` extension and passes S3 credentials via the `settings:` block. DuckDB's `read_parquet('s3://...')` then works natively in every SQL model — no Python, no boto3, no s3fs needed in the modeling layer.
+
+One gotcha: earlier we tried the `filesystems:` block (a fsspec/s3fs approach). This doesn't work with DuckDB's native S3 driver and throws a confusing `key_id` error. The correct approach for dbt-duckdb is `extensions: [httpfs]` + `settings: s3_access_key_id / s3_secret_access_key / s3_region`.
+
+### Bug: pyarrow Parquet Roundtrip Returns numpy.ndarray
+
+When pandas writes a list-of-dicts column to Parquet (e.g. `patient.drug`), pyarrow stores it as `list<struct>`. When reading back with `pd.read_parquet()`, each cell value comes back as `numpy.ndarray`, not Python `list`.
+
+Our `_rejection_reason` function checked `isinstance(drugs, (list, tuple))` — this returned `False` for numpy arrays, silently quarantining every row. Result: 100% rejection rate on the re-run.
+
+**Fix:** `isinstance(drugs, (list, tuple, np.ndarray))`. The iteration in `_build_drugs` and `_build_reactions` already works for numpy arrays — only the guard needed updating.
+
+**Lesson:** When a code-review "improvement" causes 100% rejection, check the type contract between the write path and the read path, not just the logic.
+
+### Numbers
+- Models built: **5** (3 staging views, 1 intermediate view, 1 mart table)
+- Mart rows: **576,236** (25,436 reports × avg ~22.6 drug-reaction combinations)
+- Data tests: **18** declared, **18 passing**
+- Total test suite after Phase 4: **27 passing** (24 unit + 3 integration)
+- `dbt build` time: **6.1 seconds**
+
+---
+
 ## Entry 001 — Ingestion Layer: OpenFDA API Client
 **Date:** 2026-12-21  
 **Phase:** Day 8–9 (REST APIs & Error Handling)

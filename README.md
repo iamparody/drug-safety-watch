@@ -4,7 +4,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.3-017CEE?logo=apacheairflow&logoColor=white)
-![dbt](https://img.shields.io/badge/dbt-1.8-FF694B?logo=dbt&logoColor=white)
+![dbt](https://img.shields.io/badge/dbt-1.12-FF694B?logo=dbt&logoColor=white)
 ![DuckDB](https://img.shields.io/badge/DuckDB-2.0-FFF000?logo=duckdb&logoColor=black)
 ![AWS S3](https://img.shields.io/badge/AWS%20S3-Lakehouse-FF9900?logo=amazons3&logoColor=white)
 ![pytest](https://img.shields.io/badge/pytest-tested-0A9EDC?logo=pytest&logoColor=white)
@@ -110,18 +110,20 @@ drug-safety-watch/
 │   ├── fda_client.py       # OpenFDA pagination, S3 upload
 │   └── watermark.py        # DuckDB watermark read/write
 ├── transform/              # Silver layer — cleaning, flattening
-├── models/                 # Gold layer — dbt project
-│   ├── staging/
-│   ├── intermediate/
-│   └── marts/
-├── dags/                   # Airflow orchestration
+│   └── clean.py            # Flatten, decode, validate, lineage assertion
+├── drug_safety_watch/      # Gold layer — dbt project
+│   ├── dbt_project.yml     # Project config, materializations, vars
+│   └── models/
+│       ├── staging/        # 1:1 with silver Parquet, views
+│       ├── intermediate/   # Joins, business logic, views
+│       └── marts/          # Analyst-facing tables
+├── dags/                   # Airflow orchestration (Phase 5)
 ├── tests/
-│   ├── unit/
-│   └── integration/
+│   ├── unit/               # Pure function tests, no S3
+│   └── integration/        # API and schema validation
 └── docs/
     ├── engineering_log.md  # Decisions, bugs, lessons learned
-    ├── data_dictionary.md  # Field definitions for analysts
-    └── roadmap.md          # Learning path behind this build
+    └── data_dictionary.md  # Field definitions for analysts
 ```
 
 ---
@@ -141,9 +143,19 @@ cp .env.example .env
 # Add: FDA_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, S3_BUCKET
 ```
 
-**Run ingestion:**
+**Run ingestion (bronze):**
 ```bash
 python3 -m ingestion.fda_client
+```
+
+**Run transform (silver):**
+```bash
+python3 -m transform.clean
+```
+
+**Run dbt (gold):**
+```bash
+cd drug_safety_watch && dbt build
 ```
 
 **Run tests:**
