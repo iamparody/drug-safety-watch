@@ -1,15 +1,15 @@
-import pytest
-import pandas as pd
 from datetime import date
-from transform.clean import (
-    parse_fda_date,
-    extract_generic_name,
-    _rejection_reason,
-    _build_events,
-    _build_drugs,
-    _build_reactions,
-)
 
+import pandas as pd
+
+from transform.clean import (
+    _build_drugs,
+    _build_events,
+    _build_reactions,
+    _rejection_reason,
+    extract_generic_name,
+    parse_fda_date,
+)
 
 # --- parse_fda_date ---
 
@@ -63,10 +63,10 @@ def test_valid_row_not_rejected():
     assert _rejection_reason(_row()) is None
 
 def test_missing_safetyreportid_rejected():
-    assert _rejection_reason(_row(**{"safetyreportid": None})) == "missing_safetyreportid"
+    assert _rejection_reason(_row(safetyreportid=None)) == "missing_safetyreportid"
 
 def test_missing_serious_rejected():
-    assert _rejection_reason(_row(**{"serious": None})) == "missing_serious"
+    assert _rejection_reason(_row(serious=None)) == "missing_serious"
 
 def test_empty_drugs_rejected():
     assert _rejection_reason(_row(**{"patient.drug": []})) == "no_drug"
@@ -88,7 +88,7 @@ def test_empty_reactions_rejected():
     assert _rejection_reason(_row(**{"patient.reaction": []})) == "no_reaction"
 
 def test_bad_receivedate_rejected():
-    assert _rejection_reason(_row(**{"receivedate": "baddate"})) == "unparseable_receivedate"
+    assert _rejection_reason(_row(receivedate="baddate")) == "unparseable_receivedate"
 
 
 # --- _build_events ---

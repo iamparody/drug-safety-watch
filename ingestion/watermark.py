@@ -1,6 +1,7 @@
-import duckdb
 from datetime import date
 from pathlib import Path
+
+import duckdb
 
 DB_PATH = Path(__file__).parent.parent / "data" / "warehouse.duckdb"
 

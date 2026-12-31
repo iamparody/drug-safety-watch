@@ -1,14 +1,15 @@
-import os
 import io
+import os
 import time
+from datetime import date, timedelta
+
 import boto3
-import requests
-from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from datetime import date, timedelta
+import requests
 from dotenv import load_dotenv
+
 from ingestion.watermark import get_watermark, set_watermark
 
 load_dotenv()
@@ -44,7 +45,7 @@ def _search_param(start: date, end: date) -> str:
     return f"receivedate:[{start.strftime('%Y%m%d')} TO {end.strftime('%Y%m%d')}]"
 
 
-def fetch_window(start: date, end: date, limit: int = 1000, max_records: int = None) -> pd.DataFrame:
+def fetch_window(start: date, end: date, limit: int = 1000, max_records: int | None = None) -> pd.DataFrame:
     """Fetch all adverse event reports between start and end date."""
     records = []
     total = None
@@ -70,7 +71,7 @@ def fetch_window(start: date, end: date, limit: int = 1000, max_records: int = N
                 body = response.json()
                 print(f"    [page skip={skip}] OK", flush=True)
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"    [page skip={skip}] FAILED: {e}", flush=True)
                 time.sleep(5 * (attempt + 1))
         else:
@@ -100,7 +101,7 @@ def fetch_window(start: date, end: date, limit: int = 1000, max_records: int = N
 
 
 def run_incremental(
-    start_date: date = None,
+    start_date: date | None = None,
     end_date: date = date(2024, 1, 31),
 ) -> None:
     """Fetch FAERS incrementally using 6-day windows, save each to S3, update watermark per window."""

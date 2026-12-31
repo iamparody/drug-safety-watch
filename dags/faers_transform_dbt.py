@@ -46,7 +46,6 @@ def faers_transform_dbt():
         from dotenv import load_dotenv
         load_dotenv(f"{PROJECT_DIR}/.env")
 
-        from datetime import date
         from ingestion.fda_client import PIPELINE_NAME
         from ingestion.watermark import get_watermark
         from transform.clean import run_transform
@@ -77,7 +76,7 @@ def faers_transform_dbt():
             "PATH": f"{PROJECT_DIR}/.venv/bin:{os.environ.get('PATH', '')}",
         }
 
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: PLW1510
             ["dbt", "build"],
             cwd=DBT_DIR,
             env=env,

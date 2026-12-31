@@ -41,7 +41,7 @@ def faers_ingestion():
         from dotenv import load_dotenv
         load_dotenv("/home/iamparody/airflow-lab/.env")
 
-        from ingestion.fda_client import run_incremental, PIPELINE_NAME
+        from ingestion.fda_client import PIPELINE_NAME, run_incremental
         from ingestion.watermark import get_watermark
 
         watermark_before = get_watermark(PIPELINE_NAME)

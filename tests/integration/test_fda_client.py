@@ -1,6 +1,5 @@
-import pytest
-import pandas as pd
 from datetime import date
+
 from ingestion.fda_client import fetch_window
 
 EXPECTED_COLUMNS = {
