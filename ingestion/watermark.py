@@ -17,6 +17,15 @@ def _connect() -> duckdb.DuckDBPyConnection:
             records_fetched INTEGER
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS rejection_log (
+            file_date DATE,
+            rejection_reason VARCHAR,
+            count INTEGER,
+            logged_at TIMESTAMP DEFAULT current_timestamp,
+            PRIMARY KEY (file_date, rejection_reason)
+        )
+    """)
     return con
 
 
@@ -40,6 +49,37 @@ def get_records_fetched(pipeline_name: str) -> int | None:
     ).fetchone()
     con.close()
     return row[0] if row else None
+
+
+def log_rejections(file_date: date, reason_counts: dict[str, int]) -> None:
+    """Upsert per-reason rejection counts for one bronze file into the rejection log."""
+    if not reason_counts:
+        return
+    con = _connect()
+    con.executemany(
+        """
+        INSERT INTO rejection_log (file_date, rejection_reason, count)
+        VALUES (?, ?, ?)
+        ON CONFLICT (file_date, rejection_reason) DO UPDATE SET
+            count = excluded.count,
+            logged_at = now()
+        """,
+        [(file_date, reason, count) for reason, count in reason_counts.items()],
+    )
+    con.close()
+
+
+def get_rejection_summary() -> list[dict]:
+    """Return all rejection log entries ordered by date desc."""
+    con = _connect()
+    rows = con.execute(
+        "SELECT file_date, rejection_reason, count, logged_at FROM rejection_log ORDER BY file_date DESC"
+    ).fetchall()
+    con.close()
+    return [
+        {"file_date": r[0], "rejection_reason": r[1], "count": r[2], "logged_at": r[3]}
+        for r in rows
+    ]
 
 
 def set_watermark(pipeline_name: str, last_processed_date: date, records_fetched: int) -> None:

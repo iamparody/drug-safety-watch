@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -162,6 +163,8 @@ def transform_window(file_date: date) -> dict:
             rejected,
             f"silver/rejected/faers_{date_str}.parquet",
         )
+        from ingestion.watermark import log_rejections
+        log_rejections(file_date, reasons[reasons.notna()].value_counts().to_dict())
 
     events_df = _build_events(valid)
     drugs_df = _build_drugs(valid)
@@ -201,14 +204,21 @@ def transform_window(file_date: date) -> dict:
 
 
 def run_transform(start_date: date = date(2024, 1, 1), end_date: date = date(2024, 1, 8)) -> dict:
-    total = rejected = 0
+    total = rejected = skipped = 0
     current = start_date
     while current <= end_date:
-        stats = transform_window(current)
-        total += stats["bronze"]
-        rejected += stats["rejected"]
+        try:
+            stats = transform_window(current)
+            total += stats["bronze"]
+            rejected += stats["rejected"]
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "NoSuchKey":
+                print(f"  Skipping {current}: bronze file not found (not yet ingested).", flush=True)
+                skipped += 1
+            else:
+                raise
         current += timedelta(days=1)
-    return {"total": total, "rejected": rejected}
+    return {"total": total, "rejected": rejected, "skipped": skipped}
 
 
 if __name__ == "__main__":
