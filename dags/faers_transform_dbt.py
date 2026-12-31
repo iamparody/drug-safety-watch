@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
@@ -11,7 +12,7 @@ DEFAULT_ARGS = {
 }
 
 LOOKBACK_DAYS = 14      # mirrors ingestion/fda_client.py LOOKBACK_DAYS
-PROJECT_DIR = "/home/iamparody/airflow-lab"
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DBT_DIR = f"{PROJECT_DIR}/drug_safety_watch"
 
 
@@ -71,10 +72,7 @@ def faers_transform_dbt():
         from dotenv import load_dotenv
         load_dotenv(f"{PROJECT_DIR}/.env")
 
-        env = {
-            **os.environ,
-            "PATH": f"{PROJECT_DIR}/.venv/bin:{os.environ.get('PATH', '')}",
-        }
+        env = {**os.environ}
 
         result = subprocess.run(  # noqa: PLW1510
             ["dbt", "build"],

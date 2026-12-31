@@ -1,0 +1,15 @@
+services:
+  airflow:
+    build: .
+    command: standalone
+    env_file: .env
+    environment:
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./data:/opt/airflow/data
+      - ./docker/profiles.yml:/home/airflow/.dbt/profiles.yml:ro
+    ports:
+      - "8080:8080"
+    restart: unless-stopped

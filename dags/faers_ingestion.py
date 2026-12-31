@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 
 from airflow.decorators import dag, task
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEFAULT_ARGS = {
     "retries": 3,
@@ -36,10 +39,10 @@ def faers_ingestion():
     @task(sla=timedelta(hours=2))
     def ingest() -> None:
         import sys
-        sys.path.insert(0, "/home/iamparody/airflow-lab")
+        sys.path.insert(0, PROJECT_DIR)
 
         from dotenv import load_dotenv
-        load_dotenv("/home/iamparody/airflow-lab/.env")
+        load_dotenv(f"{PROJECT_DIR}/.env")
 
         from ingestion.fda_client import PIPELINE_NAME, run_incremental
         from ingestion.watermark import get_watermark

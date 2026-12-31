@@ -1,0 +1,12 @@
+drug_safety_watch:
+  target: prod
+  outputs:
+    prod:
+      type: duckdb
+      path: /opt/airflow/data/gold.duckdb
+      extensions:
+        - httpfs
+      settings:
+        s3_region: "{{ env_var('AWS_REGION') }}"
+        s3_access_key_id: "{{ env_var('AWS_ACCESS_KEY_ID') }}"
+        s3_secret_access_key: "{{ env_var('AWS_SECRET_ACCESS_KEY') }}"
