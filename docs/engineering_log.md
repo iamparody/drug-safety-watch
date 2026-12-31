@@ -98,6 +98,102 @@ All 21 unit tests run in ~1.7 seconds with no external dependencies. They test p
 
 ---
 
+## Entry 006 — CI/CD: GitHub Actions
+**Date:** 2026-12-31
+**Phase:** Day 34–35 (Continuous Integration)
+
+### What We Built
+- `.github/workflows/ci.yml` — three-job pipeline that runs on every PR and push to `main`
+- `ruff` added to dev dependencies in `pyproject.toml`
+- 19 lint errors fixed across `ingestion/`, `transform/`, `dags/`, `tests/`
+
+### Three Jobs
+
+| Job | Command | What it catches |
+|-----|---------|-----------------|
+| `lint` | `ruff check` | Import order, unused imports, type hint issues |
+| `unit-tests` | `pytest tests/unit/` | Transform logic regressions |
+| `dbt-compile` | `dbt compile` | Model SQL syntax errors |
+
+### Why `dbt compile` and Not `dbt build`
+
+`dbt build` runs all models and tests against real S3 data. That needs live AWS credentials and costs money on every PR. `dbt compile` renders all Jinja SQL without executing anything — it catches model syntax errors, broken `ref()` calls, and missing variables at zero cost.
+
+Integration tests (`tests/integration/`) are excluded from CI for the same reason — they hit the live OpenFDA API. They run locally only.
+
+### Ruff
+
+Ruff is a Python linter and formatter written in Rust. It replaces flake8, isort, and several other tools in one binary and runs ~100x faster. We use it for import sorting and static analysis only — no auto-formatting.
+
+The 19 errors it found on first run:
+- Import blocks unsorted (`I001`) — 6 files
+- Unused imports (`F401`) — 4 instances
+- Implicit `Optional` type hints (`RUF013`) — 2 instances (`int = None` → `int | None`)
+- Two intentional suppressions via `# noqa`: broad exception catch in retry loop (`BLE001`), manual returncode check instead of `check=True` on subprocess (`PLW1510`)
+
+### Numbers
+- Workflow file: **1**
+- Jobs: **3**
+- Lint errors fixed: **19**
+
+---
+
+## Entry 007 — Docker: Containerized Pipeline
+**Date:** 2026-12-31
+**Phase:** Day 36–37 (Containerization)
+
+### What We Built
+- `Dockerfile` — extends `apache/airflow:3.3.2`, installs pipeline dependencies, copies source code
+- `docker-compose.yml` — single service, mounts `dags/` and `data/`, passes `.env`
+- `docker/profiles.yml` — dbt connection config for inside the container
+- Fixed hardcoded `/home/iamparody/airflow-lab` paths in both DAGs
+
+### Design Decisions
+
+**One image, one service.**
+No separate scheduler/webserver/worker containers — `airflow standalone` runs everything in one process. That's right for a single-machine dev and staging setup. Production Airflow on Kubernetes with Celery executor is a different beast; this isn't that.
+
+**Extend the official Airflow image.**
+Building from a plain `python:3.11` and installing Airflow manually is fragile — Airflow has hundreds of transitive dependencies and a known history of version conflicts. The official image handles all of that; we just add our packages on top.
+
+**Mount `dags/`, copy source code.**
+`dags/` is mounted as a volume so changes to DAG files take effect without rebuilding the image. `ingestion/`, `transform/`, and `drug_safety_watch/` are copied into the image — they change less often and don't need live reload.
+
+**`data/` as a volume.**
+The DuckDB files (`warehouse.duckdb`, `gold.duckdb`) must persist between container restarts. Mounting `./data` achieves this. If `data/` were inside the image layer, every `docker compose down` would wipe the watermark and the gold database.
+
+**`docker/profiles.yml` for dbt.**
+The local `~/.dbt/profiles.yml` has hardcoded paths and local credentials. The container needs its own version pointing at `/opt/airflow/data/gold.duckdb` and reading AWS credentials from env vars. It's mounted read-only at `/home/airflow/.dbt/profiles.yml`.
+
+### Path Fix in DAGs
+
+Both DAGs hardcoded `/home/iamparody/airflow-lab` as the project root. This breaks in any environment that isn't that exact machine. Fix: derive the path from the DAG file's own location.
+
+```python
+# before
+PROJECT_DIR = "/home/iamparody/airflow-lab"
+
+# after
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+```
+
+This resolves to the project root regardless of where the code runs — local WSL, Docker container, or a remote VM.
+
+### Usage
+```bash
+docker compose build
+docker compose up
+# Airflow UI → http://localhost:8080
+```
+
+### Numbers
+- Images: **1**
+- Services: **1**
+- Files added: **3** (Dockerfile, docker-compose.yml, docker/profiles.yml)
+- Hardcoded paths removed: **3**
+
+---
+
 ## Entry 005 — Orchestration Layer: Airflow DAGs
 **Date:** 2026-12-22
 **Phase:** Day 31–33 (Workflow Orchestration, Scheduling, Task Management)
