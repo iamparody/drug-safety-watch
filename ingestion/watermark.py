@@ -31,15 +31,15 @@ def get_watermark(pipeline_name: str) -> date | None:
     return row[0] if row else None
 
 
-def get_records_fetched(pipeline_name: str) -> int:
-    """Return total records fetched in the last run, or 0 if no watermark exists."""
+def get_records_fetched(pipeline_name: str) -> int | None:
+    """Return total records fetched in the last run, or None if no prior run exists."""
     con = _connect()
     row = con.execute(
         "SELECT records_fetched FROM pipeline_watermarks WHERE pipeline_name = ?",
         [pipeline_name],
     ).fetchone()
     con.close()
-    return row[0] if row else 0
+    return row[0] if row else None
 
 
 def set_watermark(pipeline_name: str, last_processed_date: date, records_fetched: int) -> None:

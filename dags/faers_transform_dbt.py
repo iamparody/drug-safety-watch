@@ -95,7 +95,7 @@ def faers_transform_dbt():
             raise RuntimeError(f"dbt build failed:\n{result.stderr}")
 
     transform_stats = transform()
-    transform_stats >> check_quality(transform_stats) >> dbt_build()
+    check_quality(transform_stats) >> dbt_build()
 
 
 faers_transform_dbt()

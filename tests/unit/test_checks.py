@@ -7,6 +7,10 @@ def test_volume_passes():
     check_volume(500)
 
 
+def test_volume_skips_on_first_run():
+    check_volume(None)  # must not raise
+
+
 def test_volume_fails_below_threshold():
     with pytest.raises(ValueError, match="Volume check failed"):
         check_volume(50)

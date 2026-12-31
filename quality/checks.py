@@ -5,8 +5,11 @@ MIN_RECORDS_PER_RUN = 100
 MAX_REJECTION_RATE = 0.05
 
 
-def check_volume(records_fetched: int, min_records: int = MIN_RECORDS_PER_RUN) -> None:
-    """Raise if ingestion returned suspiciously few records."""
+def check_volume(records_fetched: int | None, min_records: int = MIN_RECORDS_PER_RUN) -> None:
+    """Raise if ingestion returned suspiciously few records. Skip on first run."""
+    if records_fetched is None:
+        print("Volume check skipped: no prior watermark (first run).")
+        return
     if records_fetched < min_records:
         raise ValueError(
             f"Volume check failed: {records_fetched:,} records fetched, "
