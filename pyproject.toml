@@ -10,8 +10,11 @@ requires-python = ">=3.11"
 
 dependencies = [
     "requests>=2.32",        # OpenFDA + RxNorm API calls
+    "boto3>=1.34",           # S3 read/write
+    "duckdb>=0.10",          # watermark and rejection log
     "pyarrow>=16.0",         # Parquet read/write
     "pandas>=2.2",           # data manipulation
+    "numpy>=1.26",           # array type validation in transform
     "python-dotenv>=1.0",    # env var management
     "dbt-core>=1.8",         # transformation layer
     "dbt-duckdb>=1.8",       # local warehouse (no server needed)
