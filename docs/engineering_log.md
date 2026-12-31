@@ -98,6 +98,152 @@ All 21 unit tests run in ~1.7 seconds with no external dependencies. They test p
 
 ---
 
+## Entry 008 — Data Quality Monitoring
+**Date:** 2026-12-31
+**Phase:** Day 38–39 (Observability, Quality Gates)
+
+### What We Built
+- `quality/checks.py` — two pure check functions: `check_volume` and `check_rejection_rate`
+- `check_volume` task added to `faers_ingestion` DAG — runs after ingest, before triggering transform
+- `check_quality` task added to `faers_transform_dbt` DAG — runs after transform, before dbt_build
+- 8 unit tests covering all pass/fail/edge cases
+
+### Pipeline Flow After This Phase
+```
+faers_ingestion:   ingest >> check_volume >> trigger_transform_dbt
+faers_transform:   transform >> check_quality >> dbt_build
+```
+If either check fails, Airflow marks the task red, retries 3×, and stops downstream execution. Nothing broken reaches the gold layer silently.
+
+### The Two Checks
+
+**Volume check** — after ingestion, assert `records_fetched >= 100`.
+- Threshold based on observed data: weekday runs average ~3,500 records/day, weekends ~500. 100 is the floor below which something is clearly wrong (API down, empty window returned, S3 write silently failed).
+- Reads from the DuckDB watermark — no extra S3 round-trip needed.
+- Skips on the first run (`records_fetched = None`) so a fresh environment doesn't fail before it has any history.
+
+**Rejection rate check** — after transform, assert `rejected / total < 5%`.
+- A sudden spike means the FDA changed their API schema and our decoder is now misidentifying fields. 5% is generous — observed rate on clean data is 0%.
+- Raises a specific message: "Source schema may have changed." This tells the on-call engineer exactly where to look.
+
+### What Makes This a DE Best Practice
+
+**Checks as tasks, not inline assertions.**
+Putting the checks in separate Airflow tasks means you can see which step failed in the UI without reading logs. `ingest ✓ → check_volume ✗` is immediately actionable. An exception inside the ingest task would just show `ingest ✗` with no hint of what passed.
+
+**Pure functions, not framework code.**
+`check_volume` and `check_rejection_rate` take plain ints. They have no Airflow imports, no boto3, no DuckDB. They can be called from a test, a notebook, a CLI script — anywhere. The DAG is just the wiring. This is the right separation.
+
+**Thresholds are explicit, not magic.**
+`MIN_RECORDS_PER_RUN = 100` is documented with the reasoning (weekday ~3,500, weekend ~500 — 100 is the floor). A future engineer changing the threshold knows why it was set where it was.
+
+### What Could Be Done Better
+
+**Thresholds belong in config, not code.**
+Right now tightening the threshold requires a code change, commit, and deploy. In production these should be env vars or a config file: `VOLUME_MIN_RECORDS=100`, `MAX_REJECTION_RATE=0.05`. An ops team shouldn't need to touch Python to tune alerting sensitivity.
+
+**Volume check reads a single cumulative counter.**
+`records_fetched` in the watermark is the total across the entire run, not per-day. If ingestion ran for 14 days and day 3 had 0 records, the total still passes. A better check would assert that *each individual window* produced records — which requires per-window logging, not just the run total.
+
+**No historical baseline.**
+The threshold is a hand-tuned constant. A more robust approach is a rolling average: flag a run if it's more than 2 standard deviations below the trailing 30-day mean. This adapts to real data patterns (quarterly bursts, seasonal drops). Great Expectations and Soda Core both offer this out of the box — worth adopting when the pipeline moves to production.
+
+### Numbers
+- New module: `quality/checks.py` — 36 lines
+- New tasks: 2 (one per DAG)
+- Unit tests added: 8
+
+---
+
+## Entry 009 — Self-Healing Pipelines
+**Date:** 2026-12-31
+**Phase:** Day 40–41 (Fault Tolerance, Dead Letter Queue)
+
+### What We Built
+- `rejection_log` table in `warehouse.duckdb` — per-reason rejection counts per day, queryable without scanning S3
+- `log_rejections(file_date, reason_counts)` — called from `transform_window` after every file
+- `get_rejection_summary()` — returns all rejection history in one query
+- Graceful skip in `run_transform` — missing bronze files skip instead of crashing the whole run
+- 3 unit tests: all-missing windows, unexpected errors re-raise, mixed good/missing windows
+
+### Part 1: Rejection Log (Dead Letter Queue Summary)
+
+Rejected records already land in `silver/rejected/faers_YYYYMMDD.parquet` on S3. The problem: answering "how many records were rejected last quarter and why?" requires scanning every file in that S3 prefix — slow and expensive.
+
+The fix: after each `transform_window`, write rejection reason counts to a `rejection_log` table in DuckDB:
+
+```
+rejection_log
+  file_date       DATE
+  rejection_reason VARCHAR   -- e.g. "no_drug", "missing_safetyreportid"
+  count           INTEGER
+  logged_at       TIMESTAMP
+  PRIMARY KEY (file_date, rejection_reason)
+```
+
+The full rejected records (with all columns) stay on S3 for forensics. DuckDB holds the aggregated summary for fast operational queries. This is the classic **hot/cold data pattern** — fast metadata store for queries, cheap object storage for the raw data.
+
+To query rejections:
+```python
+from ingestion.watermark import get_rejection_summary
+for row in get_rejection_summary():
+    print(row["file_date"], row["rejection_reason"], row["count"])
+```
+
+### Part 2: Graceful Skip for Missing Bronze Files
+
+Previously, if `transform_window` was called for a date with no bronze file on S3, boto3 raised `ClientError: NoSuchKey` and the entire `run_transform` loop crashed. This meant:
+- Transform triggered before ingestion finished → entire run failed
+- A single missing day during backfill → all subsequent days skipped
+
+The fix wraps each `transform_window` call:
+```python
+except ClientError as e:
+    if e.response["Error"]["Code"] == "NoSuchKey":
+        print(f"Skipping {current}: bronze file not found.")
+        skipped += 1
+    else:
+        raise  # AccessDenied, throttling, etc. still propagate
+```
+
+**Why only NoSuchKey?**
+A missing file means that day wasn't ingested — expected during partial runs or when transform runs ahead of ingestion. Any other S3 error (AccessDenied, throttling, network failure) is unexpected and should propagate so the engineer knows about it. Silently swallowing all S3 errors would mask real infrastructure problems.
+
+The return dict gains a `skipped` key so the quality check and Airflow logs can report how many windows were skipped.
+
+### What Makes This a DE Best Practice
+
+**Dead letter queues are observability infrastructure.**
+The S3 rejected Parquet files are the dead letter queue — the full record is preserved for reprocessing. The DuckDB summary is the monitoring layer — it answers operational questions fast. Keeping both follows the same principle as event streaming systems (Kafka DLQ + metrics dashboard): full fidelity storage + fast aggregate query.
+
+**Idempotent writes.**
+`log_rejections` uses `ON CONFLICT DO UPDATE`. Running transform twice on the same date overwrites the counts, not duplicates them. This is the correct pattern for any pipeline that might retry — writes must be idempotent at every layer.
+
+**Fail fast on the unexpected, skip the expected.**
+The `ClientError` catch only handles `NoSuchKey` — a known, expected condition. All other errors re-raise immediately. This is a critical pattern in data engineering: distinguish between "expected empty" (skip gracefully) and "unexpected failure" (raise loudly). Swallowing all exceptions is how silent data loss happens.
+
+**The watermark already provides backfill.**
+Part 1 of the original plan was "explicit backfill on failure." After reviewing the code, it was already there: `run_incremental` saves the watermark *per window*, not per run. A failure mid-run leaves the watermark at the last successful window. The next trigger picks up from there automatically — no extra code needed. Recognizing what already works and not adding code for it is the right call.
+
+### What Could Be Done Better
+
+**`watermark.py` is doing two jobs now.**
+It started as a single-purpose module for pipeline watermarks. It now also owns the rejection log schema, write, and query functions. As the project grows, `warehouse.py` or `pipeline_state.py` would be a better name and home for all DuckDB state management.
+
+**Per-window volume, not just per-run.**
+The volume check still reads the cumulative run total. With the graceful skip now in place, a run that skipped 10 days and processed 4 would still pass the volume check if the 4 days had enough records. The check should cross-reference `skipped` against `total` to catch this.
+
+**No requeue mechanism.**
+The dead letter queue holds the data but there's no way to replay it. A production system would have a `reprocess_rejected(start_date, end_date)` function that re-reads the rejected Parquet files, applies updated validation logic, and re-inserts passing records into silver. Worth building in Phase 10+.
+
+### Numbers
+- New DuckDB table: `rejection_log`
+- New functions: `log_rejections`, `get_rejection_summary`
+- Lines changed in `transform/clean.py`: 10 (import + hook + graceful skip)
+- Unit tests added: 3
+
+---
+
 ## Entry 006 — CI/CD: GitHub Actions
 **Date:** 2026-12-31
 **Phase:** Day 34–35 (Continuous Integration)
