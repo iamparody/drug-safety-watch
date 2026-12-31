@@ -60,7 +60,15 @@ def faers_transform_dbt():
         end_date = watermark
         start_date = watermark - timedelta(days=LOOKBACK_DAYS)
         print(f"Transforming {start_date} → {end_date}")
-        run_transform(start_date=start_date, end_date=end_date)
+        return run_transform(start_date=start_date, end_date=end_date)
+
+    @task
+    def check_quality(stats: dict) -> None:
+        import sys
+        sys.path.insert(0, PROJECT_DIR)
+
+        from quality.checks import check_rejection_rate
+        check_rejection_rate(stats["total"], stats["rejected"])
 
     @task
     def dbt_build() -> None:
@@ -86,7 +94,8 @@ def faers_transform_dbt():
         if result.returncode != 0:
             raise RuntimeError(f"dbt build failed:\n{result.stderr}")
 
-    transform() >> dbt_build()
+    transform_stats = transform()
+    transform_stats >> check_quality(transform_stats) >> dbt_build()
 
 
 faers_transform_dbt()

@@ -200,11 +200,15 @@ def transform_window(file_date: date) -> dict:
     }
 
 
-def run_transform(start_date: date = date(2024, 1, 1), end_date: date = date(2024, 1, 8)) -> None:
+def run_transform(start_date: date = date(2024, 1, 1), end_date: date = date(2024, 1, 8)) -> dict:
+    total = rejected = 0
     current = start_date
     while current <= end_date:
-        transform_window(current)
+        stats = transform_window(current)
+        total += stats["bronze"]
+        rejected += stats["rejected"]
         current += timedelta(days=1)
+    return {"total": total, "rejected": rejected}
 
 
 if __name__ == "__main__":

@@ -55,13 +55,27 @@ def faers_ingestion():
         watermark_after = get_watermark(PIPELINE_NAME)
         print(f"Watermark after ingestion:  {watermark_after}")
 
+    @task
+    def check_volume() -> None:
+        import sys
+        sys.path.insert(0, PROJECT_DIR)
+
+        from dotenv import load_dotenv
+        load_dotenv(f"{PROJECT_DIR}/.env")
+
+        from ingestion.fda_client import PIPELINE_NAME
+        from ingestion.watermark import get_records_fetched
+        from quality.checks import check_volume as _check
+
+        _check(get_records_fetched(PIPELINE_NAME))
+
     trigger_transform_dbt = TriggerDagRunOperator(
         task_id="trigger_transform_dbt",
         trigger_dag_id="faers_transform_dbt",
-        wait_for_completion=False,  # fire and move on; monitor in faers_transform_dbt
+        wait_for_completion=False,
     )
 
-    ingest() >> trigger_transform_dbt
+    ingest() >> check_volume() >> trigger_transform_dbt
 
 
 faers_ingestion()
